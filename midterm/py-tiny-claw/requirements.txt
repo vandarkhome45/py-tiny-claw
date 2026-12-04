@@ -1,0 +1,9 @@
+# 对应 Go 版的 go.mod 依赖
+# github.com/openai/openai-go           -> openai（DeepSeek 走 OpenAI 兼容协议）
+# github.com/larksuite/oapi-sdk-go      -> lark-oapi（飞书官方 Python SDK）
+# joho/godotenv                         -> python-dotenv（读取 .env）
+openai>=1.60.0
+lark-oapi>=1.4.0
+python-dotenv>=1.0.0
+# 终端设置了 SOCKS 代理（ALL_PROXY=socks5://...）时必须安装，否则 httpx 启动即报错
+socksio>=1.0.0

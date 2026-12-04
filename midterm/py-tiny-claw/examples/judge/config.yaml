@@ -1,0 +1,15 @@
+# 判题机配置文件（助教负责维护）
+judge:
+  name: tiny-judge
+  python: /usr/local/bin/python3
+  request_timeout: 5       # 单个测试点最长等待秒数（秒）
+  max_memory_mb: 256
+  retry_times: 1
+
+logging:
+  level: DEBUG               # 生产环境应为 INFO
+  file: /var/log/judge/judge.log
+
+workspace:
+  root: /srv/judge/cases
+  cleanup: true

@@ -1,0 +1,9 @@
+2024-11-18 19:04:37 [INFO] 判题机: 载入提交 submission_02 (示例乙, 演示班)
+2024-11-18 19:04:37 [INFO] 执行: python main.py < cases/case2.in
+2024-11-18 19:04:37 [INFO] 读取输入: 10 0
+Traceback (most recent call last):
+  File "main.py", line 12, in <module>
+    avg = total / n
+ZeroDivisionError: division by zero
+2024-11-18 19:04:37 [ERROR] 判题结果: Runtime Error (退出码 1)
+2024-11-18 19:04:37 [WARN] 该同学未对 n == 0 做边界判断

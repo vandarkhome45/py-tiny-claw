@@ -1,0 +1,26 @@
+# 密钥文件：绝对不要提交
+.env
+*.env
+
+# Agent 实验时的工作区（模型生成的文件）
+workspace/
+
+# Python 缓存
+__pycache__/
+*.pyc
+
+# IDE 配置
+.idea/
+.vscode/
+
+# 虚拟环境
+.venv/
+venv/
+.DS_Store
+
+# Agent 运行日志（报告素材单独保存）
+logs/
+
+# 仅提交本章配套的匿名判题输入，不跟踪运行日志
+!examples/judge/logs/
+!examples/judge/logs/submit_*.log
