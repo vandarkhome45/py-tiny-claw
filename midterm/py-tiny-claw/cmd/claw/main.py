@@ -71,7 +71,8 @@ def build_engine() -> AgentEngine:
     work_dir.mkdir(exist_ok=True)
 
     llm_provider = new_deepseek_provider(MODEL)
-    registry = new_registry(workspace_policy(work_dir))
+    registry = new_registry()
+    registry.use(workspace_policy(work_dir))
     registry.register(ReadFileTool(str(work_dir)))
     registry.register(WriteFileTool(str(work_dir)))
     registry.register(EditFileTool(str(work_dir)))

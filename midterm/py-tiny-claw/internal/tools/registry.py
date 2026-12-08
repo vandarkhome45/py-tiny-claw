@@ -35,6 +35,11 @@ class Registry(ABC):
     """工具注册中心接口"""
 
     @abstractmethod
+    def use(self, middleware: Middleware) -> None:
+        """在启动时追加检查；每次执行按注册顺序逐项通过。"""
+        ...
+
+    @abstractmethod
     def register(self, tool: BaseTool):
         ...
 
@@ -53,6 +58,9 @@ class RegistryImpl(Registry):
     def __init__(self, *middleware: Middleware):
         self.tools: dict[str, BaseTool] = {}
         self.middleware = middleware
+
+    def use(self, middleware: Middleware) -> None:
+        self.middleware += (middleware,)
 
     def register(self, tool: BaseTool):
         name = tool.name()

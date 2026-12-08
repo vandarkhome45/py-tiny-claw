@@ -6,6 +6,8 @@ from io import StringIO
 from pathlib import Path
 from queue import Queue
 from tempfile import TemporaryDirectory
+from threading import Event
+from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, patch
 
@@ -44,6 +46,36 @@ class PolicyTest(unittest.TestCase):
         self.assertEqual(approve.call_count, 3)
         self.assertFalse((self.root / 'note.txt').exists())
         self.assertTrue(self.check(bash('ls -la'), None)[0])
+
+    def test_csv_delete_has_specific_reason_and_preserves_data_on_denial(self):
+        sample = self.root / 'grades demo.CSV'
+        sample.write_text('grade\n90\n')
+        call = bash('rm -- "grades demo.CSV"')
+        deny = Mock(return_value=(False, '拒绝'))
+        self.assertTrue(self.reg.execute(call, deny).blocked)
+        deny.assert_called_once_with(call, '删除 CSV 数据文件')
+        self.assertEqual(sample.read_text(), 'grade\n90\n')
+        self.assertFalse(self.reg.execute(call, lambda *_: (True, '')).is_error)
+        self.assertFalse(sample.exists())
+
+    def test_use_appends_checks_and_denial_stops_later_checks(self):
+        seen = []
+        def check(name, allowed):
+            def middleware(call, approve):
+                seen.append(name)
+                return allowed, name
+            return middleware
+        reg = new_registry(check('first', True))
+        reg.use(check('second', False))
+        reg.use(check('third', True))
+        tool = Mock()
+        tool.name.return_value = 'bash'
+        reg.register(tool)
+        result = reg.execute(bash('pwd'))
+        self.assertTrue(result.blocked)
+        self.assertIn('second', result.output)
+        self.assertEqual(seen, ['first', 'second'])
+        tool.execute.assert_not_called()
 
     def test_course_rules_fail_closed_without_channel(self):
         for cmd in ('rm -rf sample', 'rm -fr sample', 'rm --recursive sample',
@@ -97,6 +129,54 @@ class PolicyTest(unittest.TestCase):
 
 
 class FeishuApprovalTest(unittest.TestCase):
+    def test_waiting_job_holds_workspace_but_reply_bypasses_it(self):
+        from internal.feishu.bot import FeishuBot, FeishuReporter
+
+        engine = Mock()
+        with patch.dict('os.environ', {'FEISHU_APP_ID': 'offline', 'FEISHU_APP_SECRET': 'offline',
+                                      'FEISHU_APPROVER_OPEN_IDS': 'reviewer'}):
+            bot = FeishuBot(engine)
+        bot.approvals.timeout = 5
+        notices = Queue()
+        history = []
+        contended = Event()
+        # 观测第二个任务确实尝试取锁，不用 sleep 推测线程是否已经开始。
+        lock = bot.run_lock
+        class ObservedLock:
+            def __enter__(self):
+                if not lock.acquire(blocking=False):
+                    contended.set()
+                    lock.acquire()
+            def __exit__(self, *exc):
+                lock.release()
+        bot.run_lock = ObservedLock()
+
+        def run(prompt, reporter):
+            history.append((prompt, reporter.chat_id))
+            if prompt == 'first':
+                allowed, _ = reporter.request_approval(bash('date'), '测试')
+                history.append(('approved', allowed))
+        engine.run.side_effect = run
+        def send(reporter, text):
+            notices.put(text)
+            return 'approval-message'
+        with patch('internal.feishu.bot.lark.EventDispatcherHandler.builder') as builder:
+            bot.get_event_dispatcher()
+            receive = builder.return_value.register_p2_im_message_receive_v1.call_args.args[0]
+        with patch.object(FeishuReporter, 'send_msg', send), ThreadPoolExecutor(max_workers=2) as pool:
+            first = pool.submit(bot.handle_agent_run, 'A', 'first')
+            token = notices.get(timeout=2).split('秒内发送：同意 ')[1].split()[0]
+            second = pool.submit(bot.handle_agent_run, 'B', 'second')
+            self.assertTrue(contended.wait(2))
+            self.assertEqual(history, [('first', 'A')])
+            receive(SimpleNamespace(event=SimpleNamespace(
+                sender=SimpleNamespace(sender_type='user', sender_id=SimpleNamespace(open_id='reviewer')),
+                message=SimpleNamespace(message_type='text', chat_id='A', parent_id=None,
+                                        content=json.dumps({'text': f'同意 {token}'})))))
+            first.result(2)
+            second.result(2)
+        self.assertEqual(history, [('first', 'A'), ('approved', True), ('second', 'B')])
+
     def test_concurrent_requests_and_reply_isolation(self):
         manager = ApprovalManager({'reviewer'}, timeout=5)
         def submit(pool, chat, msg_id):

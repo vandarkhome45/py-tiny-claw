@@ -2,6 +2,7 @@
 import json
 from pathlib import Path
 import re
+import shlex
 
 from internal.schema.message import ToolCall
 from internal.tools.registry import Approval, Decision, Middleware
@@ -16,6 +17,22 @@ BASH_RULES = (
     (re.compile(r"\bdrop\s+", re.I), "SQL DROP"),
     (re.compile(r">[^\n;&|]*\.py\b", re.I), "重定向写入 Python 文件"),
 )
+
+
+def bash_reason(command: str) -> str:
+    for pattern, reason in BASH_RULES:
+        if pattern.search(command):
+            return reason
+    if SAFE_BASH.fullmatch(command):
+        return ""
+    # 仅为常见的 rm 调用补充审批理由，不据此放行任何 shell 命令。
+    try:
+        words = shlex.split(command)
+    except ValueError:
+        words = []
+    if words and Path(words[0]).name == "rm" and any(w.lower().endswith(".csv") for w in words[1:]):
+        return "删除 CSV 数据文件"
+    return "不在免审批命令清单中"
 
 
 def workspace_policy(work_dir: Path) -> Middleware:
@@ -34,9 +51,7 @@ def workspace_policy(work_dir: Path) -> Middleware:
             return False, "工具参数无效"
 
         if call.name == "bash":
-            reason = next((why for pattern, why in BASH_RULES if pattern.search(value)), "")
-            if not reason and not SAFE_BASH.fullmatch(value):
-                reason = "不在免审批命令清单中"
+            reason = bash_reason(value)
         else:
             target = (root / value).resolve()
             if not target.is_relative_to(root):

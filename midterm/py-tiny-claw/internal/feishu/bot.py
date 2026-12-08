@@ -51,6 +51,7 @@ class FeishuBot:
         self.app_id = app_id
         self.app_secret = app_secret
         self.engine = eng
+        self.run_lock = threading.Lock()  # 所有会话共用一个工作区；审批回复不走这把锁。
         self.approvals = ApprovalManager({v.strip() for v in os.getenv(
             "FEISHU_APPROVER_OPEN_IDS", "").split(",") if v.strip()})
 
@@ -98,7 +99,7 @@ class FeishuBot:
             # 后台线程运行 Agent，
             # 避免阻塞事件回调导致飞书侧超时重推。
             # Agent 一跑可能几十秒，如果在这里直接跑，SDK 就卡住收不了下一条消息；
-            # 开线程后本函数立刻返回，多条消息可以同时各跑各的。
+            # 回调立即返回；普通任务在后台等工作区，审批消息始终能唤醒正在等待的任务。
             threading.Thread(
                 target=self.handle_agent_run, args=(chat_id, content_str), daemon=True
             ).start()
@@ -120,7 +121,8 @@ class FeishuBot:
         reporter = FeishuReporter(client=self.client, chat_id=chat_id, approvals=self.approvals)
 
         try:
-            self.engine.run(prompt, reporter)
+            with self.run_lock:
+                self.engine.run(prompt, reporter)
         except Exception as e:
             # 引擎出错（如模型 API 调用失败）时，把错误发到飞书，而不是只在终端默默报错
             reporter.send_msg(f"❌ Agent 运行崩溃: {e}")
