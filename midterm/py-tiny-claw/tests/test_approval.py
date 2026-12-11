@@ -151,7 +151,8 @@ class FeishuApprovalTest(unittest.TestCase):
                 lock.release()
         bot.run_lock = ObservedLock()
 
-        def run(prompt, reporter):
+        def run(prompt, reporter, *, session_id):
+            self.assertEqual(session_id, reporter.chat_id)
             history.append((prompt, reporter.chat_id))
             if prompt == 'first':
                 allowed, _ = reporter.request_approval(bash('date'), '测试')

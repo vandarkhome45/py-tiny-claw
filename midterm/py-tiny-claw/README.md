@@ -130,3 +130,15 @@ python test_terminal.py   # 18 项：TerminalReporter 输出格式、run_termina
 - **安全演示**：请模型用 bash 执行 `echo demo > approval_demo.py`。先拒绝，确认没有创建文件；发起新任务再同意，确认文件内容。不要用真实目录演示删除。
 
 `python -m unittest discover -s tests -p 'test_approval.py' -v` 只跑本章离线测试，不需要模型密钥或飞书账号。
+
+## 9. 第 11 章：会话与记忆
+
+终端使用 `terminal` 会话，飞书按 `chat_id` 区分私聊和群聊。同群成员共享群内上下文，不共享其他群或私聊的历史。会话历史只保存在当前进程内，重启清空。会话隔离不隔离磁盘工作区；历史中的“同意”也不能代替新请求的审批。
+
+每次请求模型时，系统指令之外最多带最近 `CLAW_MEMORY_LIMIT` 条历史消息（默认 20）。工具结果不能脱离对应的调用；若窗口从一批结果中间开始，就略过开头没有对应调用的结果。窗口限制的是消息数，不是 Token 数。
+
+**演示遗忘：** 设置 `CLAW_THINKING=0` 和 `CLAW_MEMORY_LIMIT=6`，重启终端。依次发送“我叫小明”、三个不同的简单加法题，再问“我叫什么？”。在中间回答不复述名字且没有调用工具的情况下，第五问的请求已经不包含第一轮的姓名。换一个飞书会话则从一开始就没有该姓名。
+
+**调用统计：** 日志给出模型请求的耗时以及接口返回的输入、输出 Token。可在 `.env` 同时设置 `CLAW_INPUT_CNY_PER_MILLION` 和 `CLAW_OUTPUT_CNY_PER_MILLION`（元/百万 Token）来估算本次和累计费用。单价留空不报金额；缺失用量不计入合计。累计跨会话、进程重启归零，不是供应商账单。
+
+离线复现：`python -m unittest discover -s tests -p 'test_session.py' -v` 验证模型实际收到的上下文；将文件名换为 `test_tracker.py` 可验证用量和估算。没有新增依赖。

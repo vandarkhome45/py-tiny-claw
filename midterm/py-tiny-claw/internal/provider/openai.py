@@ -14,6 +14,7 @@ from internal.schema.message import (
     ROLE_USER,
     ToolCall,
     ToolDefinition,
+    Usage,
 )
 
 
@@ -105,6 +106,10 @@ class OpenAIProvider(LLMProvider):
             # 思考型模型的“内心独白”，下一轮要带回去；不打印给用户看
             reasoning_content=getattr(choice, "reasoning_content", "") or "",
         )
+
+        usage = getattr(resp, 'usage', None)
+        if usage is not None and usage.prompt_tokens is not None and usage.completion_tokens is not None:
+            result_msg.usage = Usage(usage.prompt_tokens, usage.completion_tokens)
 
         for tc in choice.tool_calls or []:
             if tc.type == "function":

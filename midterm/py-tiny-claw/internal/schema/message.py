@@ -18,6 +18,12 @@ class ToolCall:
     arguments: str = ""
 
 
+@dataclass(frozen=True)
+class Usage:
+    prompt_tokens: int
+    completion_tokens: int
+
+
 @dataclass
 class Message:
     """一条上下文消息。tool_calls 仅在 assistant 消息中出现；tool_call_id 仅在承载工具执行结果的 user 消息中出现。"""
@@ -28,6 +34,7 @@ class Message:
     # 思考型模型（DeepSeek V4）会在 assistant 消息上额外返回 reasoning_content，
     # 下一轮请求必须把它原样带回去，否则接口会报 400。
     reasoning_content: str = ""
+    usage: Usage | None = None
 
 
 @dataclass

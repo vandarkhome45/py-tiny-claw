@@ -7,6 +7,7 @@
 import logging
 import os
 import sys
+from decimal import Decimal
 from pathlib import Path
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
@@ -36,6 +37,8 @@ def load_dotenv(path: Path):
 load_dotenv(PROJECT_ROOT / ".env")
 
 from internal.engine.loop import AgentEngine
+from internal.context.session import WORKING_MEMORY_LIMIT
+from internal.observability.tracker import CostTracker, Pricing
 from internal.engine.terminal_reporter import new_terminal_reporter
 from internal.provider.openai import new_deepseek_provider
 from internal.tools.bash import BashTool
@@ -70,7 +73,12 @@ def build_engine() -> AgentEngine:
     work_dir = PROJECT_ROOT / "workspace"
     work_dir.mkdir(exist_ok=True)
 
-    llm_provider = new_deepseek_provider(MODEL)
+    input_rate = os.getenv('CLAW_INPUT_CNY_PER_MILLION', '').strip()
+    output_rate = os.getenv('CLAW_OUTPUT_CNY_PER_MILLION', '').strip()
+    if bool(input_rate) != bool(output_rate):
+        raise ValueError('请同时设置输入和输出 Token 单价，或将两项留空')
+    pricing = Pricing(Decimal(input_rate), Decimal(output_rate)) if input_rate else None
+    llm_provider = CostTracker(new_deepseek_provider(MODEL), pricing)
     registry = new_registry()
     registry.use(workspace_policy(work_dir))
     registry.register(ReadFileTool(str(work_dir)))
@@ -79,7 +87,8 @@ def build_engine() -> AgentEngine:
     registry.register(BashTool(str(work_dir)))
     log.info("[Main] 已装配 4 个工具，工作区: %s", work_dir)
 
-    return AgentEngine(llm_provider, registry, str(work_dir), ENABLE_THINKING)
+    return AgentEngine(llm_provider, registry, str(work_dir), ENABLE_THINKING,
+                       memory_limit=int(os.getenv('CLAW_MEMORY_LIMIT', WORKING_MEMORY_LIMIT)))
 
 
 def run_terminal(eng: AgentEngine):
@@ -108,7 +117,7 @@ def run_terminal(eng: AgentEngine):
 
         # 单个任务失败不影响整个终端会话：报错后继续等下一句
         try:
-            eng.run(prompt, reporter)        # 同一个引擎，换了一个汇报员
+            eng.run(prompt, reporter, session_id='terminal')
         except Exception as e:
             print(f"\n❌ 本次任务运行失败（已捕获，会话继续）: {e}\n")
 

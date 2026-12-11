@@ -79,8 +79,8 @@ class FakeEngine:
         self.calls = []
         self.raise_on = raise_on
 
-    def run(self, prompt, reporter):
-        self.calls.append((prompt, reporter))
+    def run(self, prompt, reporter, *, session_id):
+        self.calls.append((prompt, reporter, session_id))
         if self.raise_on and prompt == self.raise_on:
             raise RuntimeError("Action 阶段生成失败: 模拟网络错误")
 
@@ -132,6 +132,7 @@ def test_run_terminal():
     out3, _ = run_with_inputs(engine3, ["坏任务", "好任务", "exit"])
     check("引擎报错被兜底，不中断会话", "本次任务运行失败" in out3, out3[-120:])
     check("报错后仍能继续处理下一句", len(engine3.calls) == 2, f"实际 {len(engine3.calls)} 次")
+    check("两轮使用同一终端会话", [c[2] for c in engine3.calls] == ['terminal', 'terminal'])
 
     # Ctrl-D（EOFError）应当安全退出
     engine4 = FakeEngine()

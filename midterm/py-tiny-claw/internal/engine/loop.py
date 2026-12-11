@@ -6,10 +6,11 @@
 import logging
 from concurrent.futures import ThreadPoolExecutor
 
+from internal.context.session import Session, SessionManager, WORKING_MEMORY_LIMIT
 from internal.engine.reporter import Reporter
 from internal.provider.interface import LLMProvider
 from internal.schema.message import (
-    Message, ROLE_SYSTEM, ROLE_USER, ToolCall,
+    Message, ROLE_ASSISTANT, ROLE_SYSTEM, ROLE_USER, ToolCall,
 )
 from internal.tools.registry import Registry
 
@@ -50,42 +51,38 @@ PLANNING_PROMPT = (
 # 没有它，模型很容易把上一轮的“计划”当成“已完成的工作汇报”，直接回一句
 # “已读取、已写入”，一个工具都没调 —— 也就是常说的“假装干活”。
 ACTION_PROMPT = (
-    "【行动阶段】上面的计划已确认，现在开始真正执行。"
+    "【行动阶段】普通聊天和回忆会话内容直接回答，不需要调用工具。"
     "凡是涉及文件内容、目录结构、命令结果的事实，必须先调用工具拿到真实输出；"
     "在没有任何工具返回结果之前，禁止声称“已读取”“已写入”“已完成”。"
     "任务全部完成后，再用中文给出简短总结。"
 )
 
-# 反幻觉兜底：第一轮一个工具都没调、却直接给结论时，追问一次，让它去干活。
-NO_TOOL_NUDGE = (
-    "你还没有调用任何工具，也没有拿到任何真实的文件内容。"
-    "请不要凭想象回答：现在立刻调用工具完成上述任务；"
-    "如果这个任务确实完全不需要工具，请明确说明理由。"
-)
-
-
 class AgentEngine:
     def __init__(self, provider: LLMProvider, registry: Registry,
-                 work_dir: str, enable_thinking: bool):
+                 work_dir: str, enable_thinking: bool, memory_limit: int = WORKING_MEMORY_LIMIT):
         self.provider = provider
         self.registry = registry
         self.work_dir = work_dir
         self.enable_thinking = enable_thinking
+        if memory_limit < 2:
+            raise ValueError('CLAW_MEMORY_LIMIT 至少为 2')
+        self.memory_limit = memory_limit
+        self.sessions = SessionManager()
 
-    def run(self, user_prompt: str, reporter: Reporter | None = None) -> None:
+    def run(self, user_prompt: str, reporter: Reporter | None = None, *, session_id: str | None = None) -> None:
         log.info("[Engine] 引擎启动，锁定工作区: %s", self.work_dir)
         log.info("[Engine] 慢思考模式 (Thinking Phase): %s",
                  self.enable_thinking)
 
-        context_history: list[Message] = [
-            Message(role=ROLE_SYSTEM, content=SYSTEM_PROMPT),
-            Message(role=ROLE_USER, content=user_prompt),
-        ]
+        session = Session() if session_id is None else self.sessions.get_or_create(session_id)
+        session.append(Message(role=ROLE_USER, content=user_prompt))
+
+        def context(instruction: str) -> list[Message]:
+            return [Message(role=ROLE_SYSTEM, content=SYSTEM_PROMPT + '\n' + instruction),
+                    *session.get_working_memory(self.memory_limit)]
 
         turn_count = 0
         thinking_notified = False
-        used_any_tool = False
-        nudged = False
         blocked = False
 
         while True:
@@ -111,9 +108,7 @@ class AgentEngine:
                          "强制进入慢思考与规划阶段...")
                 try:
                     # 只在本次请求里追加规划指令；这条指令本身不进上下文
-                    planning_messages = context_history + [
-                        Message(role=ROLE_SYSTEM, content=PLANNING_PROMPT)
-                    ]
+                    planning_messages = context(PLANNING_PROMPT)
                     # 传入 None 剥夺工具
                     think_resp = self.provider.generate(
                         planning_messages, None)
@@ -123,25 +118,23 @@ class AgentEngine:
                 if think_resp.content != "":
                     log.info("🧠 [内部思考 Trace]: %s", think_resp.content)
                     # 计划作为 assistant 消息留在上下文里，Phase 2 接着它往下做
-                    context_history.append(think_resp)
+                    session.append(Message(role=ROLE_ASSISTANT, content=think_resp.content))
 
             # ============ Phase 2: ReaSon 思考 + 行动 ============
             log.info("[Engine][Phase 2] 恢复工具挂载，"
                      "等待模型采取行动...")
             try:
                 # 行动指令只拼在本次请求里，不污染长期上下文
-                action_messages = context_history + [
-                    Message(role=ROLE_SYSTEM, content=("工具已被拦截。只总结实际结果和原因，不再调用工具。"
-                                                       if blocked else ACTION_PROMPT))
-                ]
+                action_messages = context("工具已被拦截。只总结实际结果和原因，不再调用工具。"
+                                          if blocked else ACTION_PROMPT)
                 action_resp = self.provider.generate(
                     action_messages, available_tools)
             except Exception as e:
                 raise RuntimeError(f"Action 阶段生成失败: {e}") from e
 
-            context_history.append(action_resp)
-
             if blocked:  # 即使模型仍然发出调用，本次任务也不再执行工具。
+                if action_resp.content:
+                    session.append(Message(role=ROLE_ASSISTANT, content=action_resp.content))
                 if reporter and action_resp.content:
                     reporter.on_message(action_resp.content)
                 break
@@ -149,25 +142,21 @@ class AgentEngine:
             # ============ Phase 3: Action 执行判断 ============
             tool_calls = action_resp.tool_calls
 
-            # 反幻觉兜底：第一轮一个工具都没用，就想直接给结论 -> 追问一次。
-            # 这时模型说的“已完成/已读取”都是编的，先不广播给用户。
-            if (len(tool_calls) == 0 and not used_any_tool and not nudged):
-                nudged = True
-                log.warning("[Engine] ⚠️ 模型未调用任何工具就想收工，"
-                            "已追加一次追问，要求它先去干活。")
-                context_history.append(
-                    Message(role=ROLE_USER, content=NO_TOOL_NUDGE))
-                continue
-
             # 模型给出的文字（中间说明或最终回答）交给汇报员
             if action_resp.content != "" and reporter is not None:
                 reporter.on_message(action_resp.content)
 
             if len(tool_calls) == 0:
+                session.append(action_resp)
                 log.info("[Engine] 模型未请求调用工具，任务宣告完成。")
                 break
 
-            used_any_tool = True
+            if len(tool_calls) + 1 > self.memory_limit:
+                notice = '此批工具调用及结果超出记忆窗口，未执行。请分批请求。'
+                session.append(Message(role=ROLE_ASSISTANT, content=notice))
+                if reporter:
+                    reporter.on_message(notice)
+                break
 
             log.info("[Engine] 模型请求调用 %d 个工具...",
                      len(tool_calls))
@@ -244,7 +233,6 @@ class AgentEngine:
                         blocked = run_tool(i, call)
 
             # ④ 按模型给出的原始顺序，把结果追加回上下文
-            for obs in observation_msgs:
-                context_history.append(obs)
+            session.append(action_resp, *observation_msgs)
 
         log.info("[Engine] 本次任务结束，共 %d 轮。", turn_count)

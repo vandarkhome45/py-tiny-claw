@@ -122,7 +122,7 @@ class FeishuBot:
 
         try:
             with self.run_lock:
-                self.engine.run(prompt, reporter)
+                self.engine.run(prompt, reporter, session_id=chat_id)
         except Exception as e:
             # 引擎出错（如模型 API 调用失败）时，把错误发到飞书，而不是只在终端默默报错
             reporter.send_msg(f"❌ Agent 运行崩溃: {e}")
